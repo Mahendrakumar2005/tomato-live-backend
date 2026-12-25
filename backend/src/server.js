@@ -4,12 +4,16 @@ const redis = require('./lib/redis');
 const { pool } = require('./db/pool');
 const migrate = require('./db/migrate');
 const createApp = require('./app');
+const { startDispatchSweeper } = require('./modules/dispatch/dispatch.service');
 
 async function main() {
   await migrate();
-  const server = createApp().listen(env.PORT, () => logger.info(`Listening on ${env.PORT}`));
+  const app = createApp();
+  const sweeper = startDispatchSweeper();
+  const server = app.listen(env.PORT, () => logger.info(`Listening on ${env.PORT}`));
 
   const shutdown = () => {
+    clearInterval(sweeper);
     server.close(async () => {
       await Promise.allSettled([pool.end(), redis.quit()]);
       process.exit(0);

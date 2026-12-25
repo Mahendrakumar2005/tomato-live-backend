@@ -7,12 +7,14 @@ const redis = require('../src/lib/redis');
 const { pool } = require('../src/db/pool');
 const { authenticate, requireRole, signToken } = require('../src/middleware/auth');
 const { errorHandler } = require('../src/middleware/errorHandler');
+const { assertTestDatabase } = require('./database-safety');
 
 const app = createApp({ enableEval: true });
 const customer = { role: 'customer', name: 'Asha', email: 'asha@example.com', password: 'correct-horse' };
 const actorsBody = { riders: 3, restaurants: 2, customers: 2, near: { lat: 30.9, lng: 75.8 }, rider_capacity: 2 };
 
 beforeAll(async () => {
+  await assertTestDatabase(pool);
   await pool.query('DROP SCHEMA public CASCADE; CREATE SCHEMA public');
   await migrate();
 });

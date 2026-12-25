@@ -12,15 +12,41 @@ const openapi = require('./docs/openapi');
 const { notFound, errorHandler } = require('./middleware/errorHandler');
 const authRoutes = require('./modules/auth/auth.routes');
 const evalRoutes = require('./modules/eval/eval.routes');
+const orderRoutes = require('./modules/orders/orders.routes');
+const riderRoutes = require('./modules/riders/riders.routes');
+const paymentRoutes = require('./modules/payments/payments.routes');
+const supportRoutes = require('./modules/support/support.routes');
 
-function createApp({ enableEval = env.ENABLE_EVAL_ENDPOINTS === 'true' } = {}) {
+function createApp({
+  enableEval = env.ENABLE_EVAL_ENDPOINTS === 'true',
+  sseHeartbeatMs = env.SSE_HEARTBEAT_MS,
+  webhookSecret,
+  webhookToleranceSeconds = env.PAYMENT_WEBHOOK_TOLERANCE_SECONDS,
+  aiConfig = null,
+} = {}) {
   const app = express();
+  app.set('sseHeartbeatMs', sseHeartbeatMs);
+  app.set('webhookSecret', webhookSecret);
+  app.set('webhookToleranceSeconds', webhookToleranceSeconds);
+  app.set('aiConfig', aiConfig);
 
+  if (env.NODE_ENV === 'production') {
+    app.set('trust proxy', 1);
+  }
+  const allowedOrigins = env.CORS_ORIGINS.split(',').map((o) => o.trim()).filter(Boolean);
   app.use(helmet());
-  app.use(cors({ origin: env.CORS_ORIGINS.split(',').map((o) => o.trim()) }));
+  app.use(cors({
+    origin(origin, callback) {
+      if (!origin || allowedOrigins.includes(origin)) {
+        return callback(null, true);
+      }
+      return callback(null, false);
+    },
+    credentials: true,
+  }));
   app.use(pinoHttp({ logger }));
-  // Note: the payment webhook (Phase 4) must be mounted ABOVE this line,
-  // because signature checks need the raw, unparsed body.
+  // Payment webhook must stay above express.json() so HMAC verification reads the exact raw body.
+  app.use('/api/payments', express.raw({ type: ['application/json', 'application/*+json'], limit: '100kb' }), paymentRoutes);
   app.use(express.json({ limit: '100kb' }));
 
   app.get('/health', async (req, res) => {
@@ -32,6 +58,9 @@ function createApp({ enableEval = env.ENABLE_EVAL_ENDPOINTS === 'true' } = {}) {
 
   app.use('/docs', swaggerUi.serve, swaggerUi.setup(openapi));
   app.use('/api/auth', authRoutes);
+  app.use('/api/orders', orderRoutes);
+  app.use('/api/riders', riderRoutes);
+  app.use('/api/support', supportRoutes);
   if (enableEval) app.use('/api/eval', evalRoutes);
 
   app.use(notFound);

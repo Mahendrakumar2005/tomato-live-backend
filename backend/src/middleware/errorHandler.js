@@ -19,6 +19,9 @@ function errorHandler(err, req, res, next) {
   if (err.type === 'entity.too.large') {
     return res.status(413).json(body('PAYLOAD_TOO_LARGE', 'Request body is too large'));
   }
+  if (err.code === '22P02') {
+    return res.status(400).json(body('VALIDATION_ERROR', 'Invalid identifier or input format'));
+  }
   logger.error({ err, path: req.path }, 'Unhandled error');
   return res.status(500).json(body('INTERNAL_ERROR', 'Something went wrong'));
 }

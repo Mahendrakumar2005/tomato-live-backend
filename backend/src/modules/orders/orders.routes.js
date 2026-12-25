@@ -1,0 +1,155 @@
+const { Router } = require('express');
+const { z } = require('zod');
+const crypto = require('node:crypto');
+const { authenticate } = require('../../middleware/auth');
+const { validateBody } = require('../../middleware/validate');
+const { createOrder, getOrder, transitionOrder } = require('./orders.service');
+const { getRiderLocation } = require('../riders/riders.service');
+const { trackingBus } = require('../../lib/events');
+const { AppError } = require('../../lib/errors');
+
+const uuidSchema = z.string().uuid();
+
+function assertValidUuid(id) {
+  if (!uuidSchema.safeParse(id).success) {
+    throw new AppError(400, 'VALIDATION_ERROR', 'Invalid order ID format');
+  }
+}
+
+const locationSchema = z.object({
+  lat: z.number().min(-90).max(90),
+  lng: z.number().min(-180).max(180),
+});
+
+const createSchema = z.object({
+  restaurant_id: z.string().uuid(),
+  items: z.array(z.object({
+    menu_item_id: z.string().uuid(),
+    quantity: z.number().int().min(1).max(99),
+  })).min(1).max(100),
+  delivery_lat: z.number().min(-90).max(90).optional(),
+  delivery_lng: z.number().min(-180).max(180).optional(),
+  delivery: locationSchema.optional(),
+}).superRefine((value, ctx) => {
+  const lat = value.delivery_lat ?? value.delivery?.lat;
+  const lng = value.delivery_lng ?? value.delivery?.lng;
+  if (lat === undefined || lng === undefined) {
+    ctx.addIssue({ code: 'custom', message: 'Delivery latitude and longitude are required', path: ['delivery'] });
+  }
+}).transform((value) => ({
+  restaurant_id: value.restaurant_id,
+  items: value.items,
+  delivery_lat: value.delivery_lat ?? value.delivery.lat,
+  delivery_lng: value.delivery_lng ?? value.delivery.lng,
+}));
+
+const statusSchema = z.object({
+  status: z.enum(['ACCEPTED', 'READY', 'PICKED_UP', 'DELIVERED', 'CANCELLED']),
+});
+
+function writeSseEvent(res, event, data) {
+  if (res.writableEnded || res.destroyed) return;
+  res.write(`event: ${event}\n`);
+  res.write(`data: ${JSON.stringify(data)}\n\n`);
+}
+
+function sanitizeTrackingEvent(actor, eventName, data) {
+  if (eventName === 'dispatch_offer' && actor.role !== 'admin') {
+    return {
+      order_id: data.order_id,
+      status: 'OFFER_SENT',
+      expires_at: data.expires_at,
+    };
+  }
+  return data;
+}
+
+const router = Router();
+
+router.post('/', authenticate, validateBody(createSchema), async (req, res) => {
+  if (req.user.role !== 'customer') throw new AppError(403, 'FORBIDDEN', 'Only customers can create orders');
+  const key = req.get('Idempotency-Key')?.trim();
+  if (!key || key.length > 255) throw new AppError(400, 'VALIDATION_ERROR', 'Idempotency-Key header is required');
+  const requestHash = crypto.createHash('sha256').update(JSON.stringify(req.body)).digest('hex');
+  const result = await createOrder(req.user.id, key, requestHash, req.body);
+  res.status(result.replayed ? 200 : 201).json(result.order);
+});
+
+router.get('/:id/track', authenticate, async (req, res) => {
+  assertValidUuid(req.params.id);
+  const order = await getOrder(req.params.id, req.user);
+
+  let riderLocation = null;
+  if (order.rider_id) {
+    try {
+      const loc = await getRiderLocation(order.rider_id);
+      if (loc.lat !== null && loc.lng !== null) {
+        riderLocation = {
+          rider_id: loc.rider_id,
+          lat: loc.lat,
+          lng: loc.lng,
+          updated_at: loc.updated_at,
+          is_online: loc.is_online,
+        };
+      }
+    } catch {
+      riderLocation = null;
+    }
+  }
+
+  res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
+  res.setHeader('Cache-Control', 'no-cache, no-transform');
+  res.setHeader('Connection', 'keep-alive');
+  res.setHeader('X-Accel-Buffering', 'no');
+  if (typeof res.flushHeaders === 'function') res.flushHeaders();
+
+  writeSseEvent(res, 'snapshot', {
+    order_id: order.id,
+    status: order.status,
+    payment_status: order.payment_status,
+    rider_id: order.rider_id,
+    updated_at: order.updated_at,
+    rider_location: riderLocation,
+  });
+
+  let cleanedUp = false;
+  let heartbeat;
+  let unsubscribe = () => {};
+
+  const cleanup = () => {
+    if (cleanedUp) return;
+    cleanedUp = true;
+    if (heartbeat) clearInterval(heartbeat);
+    unsubscribe();
+  };
+
+  unsubscribe = trackingBus.subscribeOrder(order.id, ({ event, data }) => {
+    const safeData = sanitizeTrackingEvent(req.user, event, data);
+    writeSseEvent(res, event, safeData);
+  });
+
+  const heartbeatMs = req.app.get('sseHeartbeatMs') || 15000;
+  heartbeat = setInterval(() => {
+    if (res.writableEnded || res.destroyed) {
+      cleanup();
+      return;
+    }
+    res.write(`: heartbeat ${new Date().toISOString()}\n\n`);
+  }, heartbeatMs);
+  heartbeat.unref();
+
+  req.on('close', cleanup);
+  res.on('close', cleanup);
+});
+
+router.get('/:id', authenticate, async (req, res) => {
+  assertValidUuid(req.params.id);
+  res.json(await getOrder(req.params.id, req.user));
+});
+
+router.post('/:id/status', authenticate, validateBody(statusSchema), async (req, res) => {
+  assertValidUuid(req.params.id);
+  res.json(await transitionOrder(req.params.id, req.user, req.body.status));
+});
+
+module.exports = router;
