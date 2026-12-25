@@ -4,6 +4,7 @@ const redis = require('../../lib/redis');
 const logger = require('../../lib/logger');
 const { AppError } = require('../../lib/errors');
 const { trackingBus } = require('../../lib/events');
+const { estimateEta } = require('../../lib/geo');
 
 const RIDER_GEO_KEY = 'riders:locations';
 const RIDER_LAST_SEEN_KEY = 'riders:last_seen';
@@ -22,17 +23,25 @@ function isRiderOnline(lastPingAt, nowMs = Date.now(), offlineSeconds = env.RIDE
 async function notifyActiveOrderLocations(riderId, location) {
   try {
     const { rows } = await pool.query(
-      `SELECT id FROM orders
-       WHERE rider_id = $1 AND status IN ('READY', 'PICKED_UP')`,
+      `SELECT o.id, o.status, o.delivery_lat, o.delivery_lng, r.lat AS restaurant_lat, r.lng AS restaurant_lng
+         FROM orders o
+         JOIN restaurants r ON r.user_id = o.restaurant_id
+        WHERE o.rider_id = $1 AND o.status IN ('READY', 'PICKED_UP')`,
       [riderId],
     );
+    const riderPoint = { lat: location.lat, lng: location.lng };
     for (const row of rows) {
+      const targetPoint = row.status === 'READY'
+        ? { lat: row.restaurant_lat, lng: row.restaurant_lng }
+        : { lat: row.delivery_lat, lng: row.delivery_lng };
+      const eta = estimateEta({ origin: riderPoint, destination: targetPoint });
       trackingBus.emitOrderEvent(row.id, 'rider_location', {
         order_id: row.id,
         rider_id: riderId,
         lat: location.lat,
         lng: location.lng,
         updated_at: location.updated_at,
+        ...(eta && { eta, eta_minutes: eta.eta_minutes, distance_km: eta.distance_km }),
       });
     }
   } catch (err) {

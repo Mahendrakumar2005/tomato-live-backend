@@ -2,11 +2,15 @@
 
 Tomato Live is an Express 5 backend for the AI Open Round 2 challenge implementing authentication, order lifecycle management, Redis GEO rider GPS tracking, automatic rider dispatch with expiry fallback, live SSE order tracking, HMAC-SHA256 payment webhook security, and tool-calling AI customer support.
 
-## Repository
+## Repository & Deployment
 
 - **GitHub:** `https://github.com/Mahendrakumar2005/tomato-live-backend`
 - **Branch:** `main`
-- **Production URL:** *Not yet deployed — deploy using [render.yaml](render.yaml) or [backend/Dockerfile](backend/Dockerfile) and record the verified URL here.*
+- **Production URL:** `https://tomato-live-backend-alw3.onrender.com`
+- **Health Check:** `https://tomato-live-backend-alw3.onrender.com/health` *(verified `200 {"status":"ok","postgres":"up","redis":"up"}`)*
+- **Swagger / OpenAPI:** `https://tomato-live-backend-alw3.onrender.com/docs/` *(verified `200`)*
+
+> Note: `render.yaml` currently sets `ENABLE_EVAL_ENDPOINTS="true"` for challenge evaluation (`POST /api/eval/actors`). Switch it back to `"false"` after evaluation completes.
 
 ## Milestone Status
 
@@ -216,12 +220,13 @@ For local/challenge testing, configure `PAYMENT_WEBHOOK_SECRET` in `backend/.env
 
 ## Final Submission Checklist
 
-- [x] M1–M7 implemented and passing (`7/7` test suites, `42/42` tests)
+- [x] M1–M7 implemented and passing (`8/8` test suites, including 100-rider / 300-order concurrency test)
 - [x] Test database safety guards preserved (`tomato_live_test` on port `5433` only)
 - [x] Swagger / OpenAPI 3.0.3 documentation complete at `/docs/`
 - [x] `README.md`, `ARCHITECTURE.md`, and `backend/.env.example` updated (placeholders only)
 - [x] `render.yaml` and `backend/Dockerfile` prepared for cloud deployment
 - [x] `backend/.env` ignored by Git and zero secrets tracked/committed
-- [ ] Add `PAYMENT_WEBHOOK_SECRET` (and optional `AI_PROVIDER`/`AI_API_KEY`) to local `backend/.env`
-- [ ] Deploy to Render/Railway/container host and verify public `/health` and `/docs/` URLs
-- [ ] Run live AI provider verification once `AI_API_KEY` is configured
+- [x] Deployed to Render (`https://tomato-live-backend-alw3.onrender.com`) with `/health` and `/docs/` verified `200`
+- [ ] Run live end-to-end signed webhook + order + dispatch + SSE smoke test against Render (requires explicit authorization if creating test data on production)
+- [ ] Configure `AI_PROVIDER` and `AI_API_KEY` if live LLM responses are required instead of deterministic fallback
+- [ ] Set `ENABLE_EVAL_ENDPOINTS=false` on Render after challenge evaluation completes

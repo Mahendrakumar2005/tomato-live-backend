@@ -3,9 +3,11 @@ const { z } = require('zod');
 const crypto = require('node:crypto');
 const { authenticate } = require('../../middleware/auth');
 const { validateBody } = require('../../middleware/validate');
+const { pool } = require('../../db/pool');
 const { createOrder, getOrder, transitionOrder } = require('./orders.service');
 const { getRiderLocation } = require('../riders/riders.service');
 const { trackingBus } = require('../../lib/events');
+const { estimateEta } = require('../../lib/geo');
 const { AppError } = require('../../lib/errors');
 
 const uuidSchema = z.string().uuid();
@@ -97,6 +99,23 @@ router.get('/:id/track', authenticate, async (req, res) => {
     }
   }
 
+  let eta = null;
+  if (!['DELIVERED', 'CANCELLED'].includes(order.status)) {
+    const restRow = (await pool.query(
+      'SELECT lat, lng FROM restaurants WHERE user_id = $1',
+      [order.restaurant_id],
+    )).rows[0];
+    const origin = riderLocation
+      ? { lat: riderLocation.lat, lng: riderLocation.lng }
+      : (restRow ? { lat: restRow.lat, lng: restRow.lng } : null);
+    const destination = order.status === 'READY' && riderLocation && restRow
+      ? { lat: restRow.lat, lng: restRow.lng }
+      : { lat: order.delivery_lat, lng: order.delivery_lng };
+    if (origin && destination) {
+      eta = estimateEta({ origin, destination });
+    }
+  }
+
   res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
   res.setHeader('Cache-Control', 'no-cache, no-transform');
   res.setHeader('Connection', 'keep-alive');
@@ -110,6 +129,8 @@ router.get('/:id/track', authenticate, async (req, res) => {
     rider_id: order.rider_id,
     updated_at: order.updated_at,
     rider_location: riderLocation,
+    eta,
+    ...(eta && { eta_minutes: eta.eta_minutes, distance_km: eta.distance_km }),
   });
 
   let cleanedUp = false;

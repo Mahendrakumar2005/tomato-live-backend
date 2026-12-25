@@ -145,6 +145,8 @@ describe('M5 Live Order Tracking (SSE)', () => {
     await waitFor(() => stream.getBuffer().includes('event: snapshot'));
     expect(stream.getBuffer()).toContain(`"order_id":"${orderId}"`);
     expect(stream.getBuffer()).toContain('"status":"PLACED"');
+    expect(stream.getBuffer()).toContain('"eta_minutes":');
+    expect(stream.getBuffer()).toContain('"distance_km":');
 
     // Verify periodic heartbeat comment arrives.
     await waitFor(() => stream.getBuffer().includes(': heartbeat '));
@@ -177,6 +179,7 @@ describe('M5 Live Order Tracking (SSE)', () => {
     expect(loc.status).toBe(200);
 
     await waitFor(() => stream.getBuffer().includes('event: rider_location') && stream.getBuffer().includes('30.905'));
+    expect(stream.getBuffer()).toContain('"basis":"haversine"');
 
     expect(trackingBus.listenerCount(`order:${orderId}`)).toBe(1);
 

@@ -379,7 +379,7 @@ module.exports = {
         tags: ['Orders'],
         summary: 'Live order tracking stream (Server-Sent Events)',
         description:
-          'Roles: owning `customer`, owning `restaurant`, assigned `rider`, or `admin`. Streams `snapshot`, `order_status`, `payment_status`, `rider_assigned`, sanitized `dispatch_offer`, `rider_location`, and periodic `: heartbeat` comments.',
+          'Roles: owning `customer`, owning `restaurant`, assigned `rider`, or `admin`. Streams `snapshot` (including Haversine `eta`, `eta_minutes`, and `distance_km` when coordinates are available), `order_status`, `payment_status`, `rider_assigned`, sanitized `dispatch_offer`, `rider_location` (with updated Haversine ETA), and periodic `: heartbeat` comments.',
         security: bearer,
         parameters: [{ name: 'id', in: 'path', required: true, schema: uuid }],
         responses: {

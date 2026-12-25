@@ -79,28 +79,64 @@ async function dispatchOrder(
         return { dispatched: false, reason: 'NO_ELIGIBLE_RIDER' };
       }
 
-      const eligible = (await client.query(
-        `SELECT r.user_id, r.capacity, r.active_count, r.last_ping_at
-           FROM riders r
-          WHERE r.user_id = ANY($1::uuid[])
-            AND r.is_online = true
-            AND r.last_ping_at >= now() - make_interval(secs => $2)
-            AND r.active_count < r.capacity
-            AND NOT EXISTS (
-              SELECT 1 FROM offers o
-               WHERE o.order_id = $3 AND o.rider_id = r.user_id
-            )`,
-        [nearbyIds, offlineSeconds, orderId],
-      )).rows;
+      // Lock one candidate at a time in strict distance order, then recount pending offers
+      // on a fresh READ COMMITTED snapshot while holding the exclusive rider row lock.
+      // This prevents stale-snapshot over-offering under concurrent READY bursts.
+      const excluded = [];
+      let chosen = null;
+      while (excluded.length < nearbyIds.length) {
+        const candidate = (await client.query(
+          `SELECT r.user_id, r.capacity, r.active_count
+             FROM riders r
+             JOIN unnest($1::uuid[]) WITH ORDINALITY AS u(id, ord) ON u.id = r.user_id
+            WHERE r.is_online = true
+              AND r.last_ping_at >= now() - make_interval(secs => $2)
+              AND r.active_count < r.capacity
+              AND NOT (r.user_id = ANY($4::uuid[]))
+              AND NOT EXISTS (
+                SELECT 1 FROM offers o
+                 WHERE o.order_id = $3 AND o.rider_id = r.user_id
+              )
+              AND (
+                r.active_count + (
+                  SELECT COUNT(*)::int
+                    FROM offers p
+                   WHERE p.rider_id = r.user_id
+                     AND p.status = 'PENDING'
+                     AND p.expires_at > now()
+                )
+              ) < r.capacity
+            ORDER BY u.ord ASC
+            LIMIT 1
+            FOR UPDATE OF r SKIP LOCKED`,
+          [nearbyIds, offlineSeconds, orderId, excluded],
+        )).rows[0];
+        if (!candidate) break;
 
-      if (eligible.length === 0) {
+        const { rows: freshRows } = await client.query(
+          `SELECT r.active_count, r.capacity,
+                  (SELECT COUNT(*)::int
+                     FROM offers p
+                    WHERE p.rider_id = r.user_id
+                      AND p.status = 'PENDING'
+                      AND p.expires_at > now()) AS pending_count
+             FROM riders r
+            WHERE r.user_id = $1`,
+          [candidate.user_id],
+        );
+        const fresh = freshRows[0];
+        if (fresh && fresh.active_count + fresh.pending_count < fresh.capacity) {
+          chosen = candidate;
+          break;
+        }
+        excluded.push(candidate.user_id);
+      }
+
+      if (!chosen) {
         await recordOrderEvent(client, orderId, 'DISPATCH_NO_RIDER', { radius_km: radiusKm }, null, order.status);
         return { dispatched: false, reason: 'NO_ELIGIBLE_RIDER' };
       }
 
-      // Preserve ascending distance ordering from Redis GEOSEARCH.
-      eligible.sort((a, b) => (distanceByRider.get(a.user_id) ?? Infinity) - (distanceByRider.get(b.user_id) ?? Infinity));
-      const chosen = eligible[0];
       const distanceM = distanceByRider.get(chosen.user_id) ?? null;
 
       const offer = (await client.query(

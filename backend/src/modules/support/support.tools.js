@@ -1,5 +1,6 @@
 const { pool } = require('../../db/pool');
 const { AppError } = require('../../lib/errors');
+const { estimateEta } = require('../../lib/geo');
 const { getRiderLocation } = require('../riders/riders.service');
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -225,6 +226,25 @@ async function executeTool(name, args, actor) {
           LIMIT 10`,
         [order.id],
       )).rows;
+      let eta = null;
+      if (!['DELIVERED', 'CANCELLED'].includes(order.status)) {
+        let origin = { lat: order.restaurant_lat, lng: order.restaurant_lng };
+        let destination = { lat: order.delivery_lat, lng: order.delivery_lng };
+        if (order.rider_id) {
+          try {
+            const loc = await getRiderLocation(order.rider_id);
+            if (loc.lat !== null && loc.lng !== null) {
+              origin = { lat: loc.lat, lng: loc.lng };
+              if (order.status === 'READY') {
+                destination = { lat: order.restaurant_lat, lng: order.restaurant_lng };
+              }
+            }
+          } catch {
+            // Fall back to restaurant-to-delivery coordinates when cache is unavailable.
+          }
+        }
+        eta = estimateEta({ origin, destination });
+      }
       return {
         found: true,
         order_id: order.id,
@@ -233,6 +253,7 @@ async function executeTool(name, args, actor) {
         restaurant_location: { lat: order.restaurant_lat, lng: order.restaurant_lng },
         delivery_location: { lat: order.delivery_lat, lng: order.delivery_lng },
         rider_assigned: Boolean(order.rider_id),
+        eta,
         recent_events: events,
       };
     }

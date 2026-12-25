@@ -52,6 +52,7 @@ describe('M4 Automatic Rider Dispatch', () => {
 
   async function resetRiders() {
     await redis.del(RIDER_GEO_KEY, RIDER_LAST_SEEN_KEY);
+    await pool.query("UPDATE offers SET status = 'CANCELLED', responded_at = now() WHERE status = 'PENDING'");
     await pool.query('UPDATE riders SET active_count = 0, is_online = false, last_ping_at = NULL');
   }
 

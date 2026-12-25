@@ -103,6 +103,7 @@ Express 5 (Helmet, CORS, Pino HTTP with header redaction)
 
 - `001_initial.sql`: core enums, `users`, `restaurants`, `riders`, `menu_items`, `orders`, `order_items`, `order_events`, `idempotency_keys`, `offers`, `payment_events`, constraints, and indexes.
 - `002_dispatch_and_payments.sql`: additive columns `offers.distance_m`, `payment_events.event_type`, and `payment_events.status`.
+- `003_dispatch_pending_index.sql`: partial index `offers_rider_pending_idx` on `offers (rider_id, expires_at) WHERE status = 'PENDING'` for fast pending-capacity checks under high concurrency.
 - Migrations run inside a transaction protected by PostgreSQL advisory lock `727274`.
 
 ## Error Handling
