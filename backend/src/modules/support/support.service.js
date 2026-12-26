@@ -44,7 +44,7 @@ function selectToolsForQuestion(question) {
   return [...tools];
 }
 
-function buildFallbackAnswer(orderId, toolResults) {
+function buildFallbackAnswer(orderId, toolResults, question = '') {
   const byName = new Map(toolResults.map((t) => [t.name, t.result]));
   const statusResult = byName.get('get_order_status');
   if (!statusResult || statusResult.found === false) {
@@ -57,6 +57,9 @@ function buildFallbackAnswer(orderId, toolResults) {
     `Order ${orderId} is currently ${statusResult.status} (payment: ${statusResult.payment_status}, total: ${statusResult.total.toFixed(2)}).`,
   );
   if (explanation?.explanation) lines.push(explanation.explanation);
+  if (explanation?.delay_reason && /\b(why|late|delay|delayed|long|slow|stuck|waiting)\b/i.test(question)) {
+    lines.push(explanation.delay_reason.detail);
+  }
   if (explanation?.next_step) lines.push(`Next step: ${explanation.next_step}`);
 
   const payment = byName.get('get_payment_status');
@@ -121,7 +124,7 @@ async function runFallbackSupport({ orderId, question, actor, fallbackReason }) 
   }
 
   return {
-    answer: buildFallbackAnswer(orderId, toolsUsed),
+    answer: buildFallbackAnswer(orderId, toolsUsed, question),
     mode: 'fallback',
     provider: 'fallback',
     fallback_reason: fallbackReason,
@@ -331,13 +334,19 @@ async function askSupport({ question, orderId: explicitOrderId, actor, aiConfig 
   }
 
   try {
-    if (config.provider === 'openai') {
-      return await runOpenAiToolLoop({ question, orderId, actor, config });
+    if (config.provider === 'openai' || config.provider === 'gemini') {
+      const run = config.provider === 'openai' ? runOpenAiToolLoop : runGeminiToolLoop;
+      const result = await run({ question, orderId, actor, config });
+      // A reply that no database lookup backs could be invented, so it is never passed on.
+      if (result.tools_used.some((t) => t.result.found)) return result;
+      return await runFallbackSupport({
+        orderId,
+        question,
+        actor,
+        fallbackReason: 'AI_ANSWER_NOT_GROUNDED',
+      });
     }
-    if (config.provider === 'gemini') {
-      return await runGeminiToolLoop({ question, orderId, actor, config });
-    }
-    return runFallbackSupport({
+    return await runFallbackSupport({
       orderId,
       question,
       actor,

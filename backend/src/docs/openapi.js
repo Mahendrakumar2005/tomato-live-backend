@@ -32,6 +32,7 @@ module.exports = {
     { name: 'Operations', description: 'Health checks and runtime status' },
     { name: 'Auth', description: 'Registration, login, and current user identity' },
     { name: 'Orders', description: 'Order creation, retrieval, transitions, and live tracking' },
+    { name: 'Restaurants', description: 'Restaurant menu management' },
     { name: 'Riders', description: 'Rider GPS tracking and dispatch offer management' },
     { name: 'Payments', description: 'Signed payment webhook processing' },
     { name: 'Support', description: 'AI-powered customer support with real DB tools' },
@@ -79,6 +80,7 @@ module.exports = {
         { user: { $ref: '#/components/schemas/User' }, token: str },
         ['user', 'token'],
       ),
+      MenuItem: obj({ id: uuid, name: str, price: { type: 'string', example: '290.00' }, is_available: bool }),
       OrderItemInput: obj(
         {
           menu_item_id: uuid,
@@ -379,7 +381,7 @@ module.exports = {
         tags: ['Orders'],
         summary: 'Live order tracking stream (Server-Sent Events)',
         description:
-          'Roles: owning `customer`, owning `restaurant`, assigned `rider`, or `admin`. Streams `snapshot` (including Haversine `eta`, `eta_minutes`, and `distance_km` when coordinates are available), `order_status`, `payment_status`, `rider_assigned`, sanitized `dispatch_offer`, `rider_location` (with updated Haversine ETA), and periodic `: heartbeat` comments.',
+          'Roles: owning `customer`, owning `restaurant`, assigned `rider`, or `admin`. Streams `snapshot` (including Haversine `eta`, `eta_minutes`, and `distance_km` when coordinates are available), `order_status`, `payment_status`, `rider_assigned`, sanitized `dispatch_offer`, `dispatch_pending`, `rider_location` (with updated Haversine ETA), and periodic `: heartbeat` comments.',
         security: bearer,
         parameters: [{ name: 'id', in: 'path', required: true, schema: uuid }],
         responses: {
@@ -396,6 +398,38 @@ module.exports = {
           401: errResp('Unauthenticated'),
           403: errResp('Forbidden — no cross-customer leakage'),
           404: errResp('Order not found'),
+        },
+      },
+    },
+    '/api/restaurants/{id}/menu': {
+      post: {
+        tags: ['Restaurants'],
+        summary: 'Add a menu item',
+        description: 'Roles: `restaurant` matching `:id` only.',
+        security: bearer,
+        parameters: [{ name: 'id', in: 'path', required: true, schema: uuid }],
+        requestBody: json(
+          obj({ name: { type: 'string', minLength: 1, maxLength: 100 }, price: { type: 'number', minimum: 0.01, maximum: 100000 }, is_available: bool }, ['name', 'price']),
+          { name: 'Paneer Tikka', price: 290 },
+        ),
+        responses: {
+          201: { description: 'Menu item created', ...json({ $ref: '#/components/schemas/MenuItem' }) },
+          400: errResp('Validation error'),
+          401: errResp('Unauthenticated'),
+          403: errResp('Wrong role or another restaurant'),
+        },
+      },
+      get: {
+        tags: ['Restaurants'],
+        summary: 'List available menu items',
+        description: 'Roles: any authenticated role.',
+        security: bearer,
+        parameters: [{ name: 'id', in: 'path', required: true, schema: uuid }],
+        responses: {
+          200: { description: 'Menu', ...json(obj({ restaurant_id: uuid, items: { type: 'array', items: { $ref: '#/components/schemas/MenuItem' } } })) },
+          400: errResp('Invalid restaurant ID'),
+          401: errResp('Unauthenticated'),
+          404: errResp('Restaurant not found'),
         },
       },
     },

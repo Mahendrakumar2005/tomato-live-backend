@@ -13,6 +13,7 @@ const { notFound, errorHandler } = require('./middleware/errorHandler');
 const authRoutes = require('./modules/auth/auth.routes');
 const evalRoutes = require('./modules/eval/eval.routes');
 const orderRoutes = require('./modules/orders/orders.routes');
+const restaurantRoutes = require('./modules/restaurants/restaurants.routes');
 const riderRoutes = require('./modules/riders/riders.routes');
 const paymentRoutes = require('./modules/payments/payments.routes');
 const supportRoutes = require('./modules/support/support.routes');
@@ -59,6 +60,7 @@ function createApp({
   app.use('/docs', swaggerUi.serve, swaggerUi.setup(openapi));
   app.use('/api/auth', authRoutes);
   app.use('/api/orders', orderRoutes);
+  app.use('/api/restaurants', restaurantRoutes);
   app.use('/api/riders', riderRoutes);
   app.use('/api/support', supportRoutes);
   if (enableEval) app.use('/api/eval', evalRoutes);

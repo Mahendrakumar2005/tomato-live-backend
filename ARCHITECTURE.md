@@ -2,7 +2,7 @@
 
 ## System Overview
 
-Tomato Live is a modular Express 5 backend backed by PostgreSQL 17 (source of truth and concurrency locks) and Redis/Memurai (low-latency GEO indexing and rider presence metadata).
+Tomato Live is a modular Express 5 backend backed by PostgreSQL (17 locally, 18 on Render; source of truth and concurrency locks) and Redis (Memurai locally, Valkey on Render) (low-latency GEO indexing and rider presence metadata).
 
 ```text
 Client / Evaluator / Webhook Provider
@@ -14,6 +14,7 @@ Express 5 (Helmet, CORS, Pino HTTP with header redaction)
   |-- /health                 (PG + Redis readiness probe)
   |-- /docs                   (Swagger UI / OpenAPI 3.0.3)
   |-- /api/auth               (JWT HS256 + bcryptjs)
+  |-- /api/restaurants        (menu management)
   |-- /api/orders             (state machine, idempotency, SSE live tracking)
   |-- /api/riders             (Redis GEO location + dispatch offers)
   |-- /api/support            (AI tool calling + deterministic fallback)
@@ -60,6 +61,7 @@ Express 5 (Helmet, CORS, Pino HTTP with header redaction)
 - Candidates are sorted by ascending Redis GEO distance and the nearest rider receives a `PENDING` offer with a 30-second expiry (`DISPATCH_OFFER_TIMEOUT_SECONDS`) and recorded `distance_m`.
 - Database constraints (`offers_one_pending_per_order`, `offers_one_accepted_per_order`, `rider_within_capacity`) back up application logic.
 - Offer acceptance (`POST /api/riders/:id/offers/:offerId/accept`) runs in a transaction with deterministic row lock ordering (`orders -> riders -> offers` `FOR UPDATE`), preventing deadlocks, double acceptance, duplicate assignments, and capacity overflows.
+- The same sweeper retries `READY` orders that have no rider and no pending offer (oldest first, in batches of 50), without logging an event when nothing changes.
 - Rejecting an offer (`POST /api/riders/:id/offers/:offerId/reject`) or expiring overdue offers (both lazily on access and via `startDispatchSweeper()` in `server.js`) records dispatch history in `order_events` and triggers fallback dispatch to the next nearest eligible rider.
 
 ## Live Order Tracking (M5)
@@ -95,6 +97,8 @@ Express 5 (Helmet, CORS, Pino HTTP with header redaction)
   3. `get_rider_info`
   4. `get_payment_status`
   5. `explain_order_status`
+- `explain_order_status` classifies the current delay reason from stored order, offer and rider data.
+- A provider reply without a successful tool lookup is discarded in favour of the deterministic fallback. A grounded reply is still model-written text.
 - Tool outputs strip sensitive data (`password_hash`, emails, tokens, raw webhook payloads). Nonexistent orders return explicit not-found results so responses never fabricate data.
 - Supports configurable tool-calling loops for **OpenAI** (`AI_PROVIDER=openai`) and **Gemini** (`AI_PROVIDER=gemini`) using Node 22 built-in `fetch` with abort timeouts.
 - When AI credentials are absent (`AI_PROVIDER=none` or missing `AI_API_KEY`) or an upstream provider call fails, the assistant degrades gracefully to a deterministic tool-calling fallback (`mode: 'fallback'`).

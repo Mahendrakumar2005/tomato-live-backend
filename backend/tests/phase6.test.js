@@ -6,7 +6,7 @@ const { pool } = require('../src/db/pool');
 const { assertTestDatabase } = require('./database-safety');
 const { hmacSha256Hex } = require('../src/modules/payments/payments.service');
 
-const TEST_WEBHOOK_SECRET = 'whsec_aiopen_r2_test';
+const TEST_WEBHOOK_SECRET = 'whsec_ai_open_r2_test';
 const app = createApp({ enableEval: true, webhookSecret: TEST_WEBHOOK_SECRET, webhookToleranceSeconds: 300 });
 const unconfiguredApp = createApp({ enableEval: true, webhookSecret: null });
 const auth = (token) => ({ Authorization: `Bearer ${token}` });

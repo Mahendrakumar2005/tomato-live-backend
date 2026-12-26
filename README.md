@@ -7,29 +7,29 @@ Tomato Live is an Express 5 backend for the AI Open Round 2 challenge implementi
 - **GitHub:** `https://github.com/Mahendrakumar2005/tomato-live-backend`
 - **Branch:** `main`
 - **Production URL:** `https://tomato-live-backend-alw3.onrender.com`
-- **Health Check:** `https://tomato-live-backend-alw3.onrender.com/health` *(verified `200 {"status":"ok","postgres":"up","redis":"up"}`)*
-- **Swagger / OpenAPI:** `https://tomato-live-backend-alw3.onrender.com/docs/` *(verified `200`)*
+- **Health Check:** `https://tomato-live-backend-alw3.onrender.com/health` (returns `{"status":"ok","postgres":"up","redis":"up"}`)
+- **Swagger / OpenAPI:** `https://tomato-live-backend-alw3.onrender.com/docs/`
 
 > Note: `render.yaml` currently sets `ENABLE_EVAL_ENDPOINTS="true"` for challenge evaluation (`POST /api/eval/actors`). Switch it back to `"false"` after evaluation completes.
 
 ## Milestone Status
 
-| Requirement | Status |
-|---|---|
-| M1 Authentication and RBAC | Implemented & tested |
-| M2 Order state machine and idempotency | Implemented & tested |
-| M3 Rider GPS tracking (Redis GEO + offline detection) | Implemented & tested |
-| M4 Automatic rider dispatch (30s offer expiry + fallback + locking) | Implemented & tested |
-| M5 Live order tracking (Server-Sent Events) | Implemented & tested |
-| M6 Payment webhook security (HMAC-SHA256 + replay protection) | Implemented & tested |
-| M7 AI support assistant (structured tool calling + safe fallback) | Implemented & tested |
+| Requirement | Local automated tests | Production |
+|---|---|---|
+| M1 Authentication and RBAC | Passing | Auth guard checked |
+| M2 Order state machine and idempotency | Passing | Not tested end to end |
+| M3 Rider GPS tracking and offline detection | Passing | Not tested end to end |
+| M4 Dispatch, 30s offer expiry, fallback and retry | Passing | Not tested end to end |
+| M5 Live order tracking (SSE) | Passing | Not tested end to end |
+| M6 Signed payment webhooks | Passing | Unsigned requests rejected; signed flow not tested |
+| M7 AI support with tools and delay reasons | Passing (AI provider mocked) | Not tested with a live provider |
 
 ## Technology Stack
 
 - **Runtime:** Node.js v22+
 - **Framework:** Express 5
-- **Database:** PostgreSQL 17 (`pg` connection pool + transactional migrations)
-- **Cache / GEO:** Redis-compatible Memurai (`ioredis`, Redis `GEOADD` / `GEOSEARCH`)
+- **Database:** PostgreSQL 17 locally, PostgreSQL 18 on Render (`pg` connection pool + transactional migrations)
+- **Cache / GEO:** Memurai locally, Redis-compatible Valkey on Render (`ioredis`, Redis `GEOADD` / `GEOSEARCH`)
 - **Validation:** Zod v4
 - **Auth:** JWT (`HS256`) + bcryptjs password hashing
 - **Logging / Security:** Pino, Pino HTTP (header redaction), Helmet, CORS
@@ -66,7 +66,7 @@ Expected response: `PONG`.
 ### 3. Environment Configuration
 
 ```powershell
-cd C:\path\to\tomato-live-phase1\tomato-live\backend
+cd C:\path\to\tomato-live-backend\backend
 Copy-Item .env.example .env
 ```
 
@@ -109,7 +109,6 @@ See `backend/.env.example` for placeholders:
 ### 4. Install Dependencies & Run Migrations
 
 ```powershell
-cd tomato-live/backend
 npm install
 npm run migrate
 ```
@@ -152,7 +151,7 @@ Tests **reset the `public` schema** on `TEST_DATABASE_URL` before running each s
 Run the complete test suite:
 
 ```powershell
-cd tomato-live/backend
+cd backend
 npm test
 ```
 
@@ -166,6 +165,8 @@ npm test
 | `POST /api/auth/login` | Public | Authenticate and receive HS256 JWT |
 | `GET /api/auth/me` | Bearer (any role) | Current authenticated user |
 | `POST /api/eval/actors` | Public when flag enabled | Generate evaluation actors |
+| `POST /api/restaurants/:id/menu` | Bearer (self `restaurant`) | Add a menu item (`name`, `price`) |
+| `GET /api/restaurants/:id/menu` | Bearer (any role) | List available menu items and their IDs |
 | `POST /api/orders` | Bearer (`customer`) | Idempotent order creation (`Idempotency-Key` required) |
 | `GET /api/orders/:id` | Bearer (owner/assigned/admin) | Retrieve order, items, and event history |
 | `POST /api/orders/:id/status` | Bearer (role/state enforced) | Transition order status; `READY` triggers auto-dispatch |
@@ -178,13 +179,17 @@ npm test
 | `POST /api/payments/webhook` | HMAC-SHA256 raw body signature | Idempotent, replay-protected payment webhook |
 | `POST /api/support/ask` | Bearer (any role, scoped tools) | AI customer support with real DB tools & fallback |
 
+To place an order: the restaurant adds a menu item, the customer reads the menu, then sends `POST /api/orders` with that `menu_item_id`.
+
+Orders that are `READY` with no rider are retried by the background sweeper, so a rider who comes online later still receives an offer.
+
 ## AI Provider Configuration
 
 Set `AI_PROVIDER=openai` (or `AI_PROVIDER=gemini`) and provide `AI_API_KEY` in `backend/.env`:
 
 - **OpenAI:** defaults to `gpt-4o-mini` at `https://api.openai.com/v1` (customizable via `AI_MODEL` and `AI_BASE_URL`).
 - **Gemini:** defaults to `gemini-2.0-flash` using the Generative Language REST API.
-- **Fallback mode:** when `AI_PROVIDER=none`, `AI_API_KEY` is missing, or the provider returns an error/timeout, `POST /api/support/ask` automatically uses a safe deterministic tool-calling engine backed by PostgreSQL and Redis.
+- **Fallback mode:** when `AI_PROVIDER=none`, `AI_API_KEY` is missing, or the provider returns an error/timeout, `POST /api/support/ask` automatically uses a safe deterministic tool-calling engine backed by PostgreSQL and Redis. An AI reply that is not backed by a successful tool lookup is also replaced by the fallback. `explain_order_status` returns a `delay_reason` code (for example `AWAITING_PAYMENT`, `FOOD_PREPARING`, `NO_RIDER_AVAILABLE` or `RIDER_SIGNAL_LOST`).
 
 ## Production Deployment
 
@@ -208,7 +213,7 @@ Set `AI_PROVIDER=openai` (or `AI_PROVIDER=gemini`) and provide `AI_API_KEY` in `
    ```powershell
    docker build -t tomato-live-backend ./backend
    ```
-2. Provision managed PostgreSQL 17 and Redis 7+.
+2. Provision managed PostgreSQL 17 or newer and Redis 7+ (or Valkey).
 3. Run the container with `NODE_ENV=production`, `ENABLE_EVAL_ENDPOINTS=false`, `DATABASE_URL`, `REDIS_URL`, strong `JWT_SECRET`, `PAYMENT_WEBHOOK_SECRET`, and exact `CORS_ORIGINS`.
 4. Migrations run automatically on startup via `npm start`, or manually via `npm run migrate`.
 5. Configure the platform health check to `GET /health` (returns `200` when both PostgreSQL and Redis are healthy, `503` otherwise).
@@ -216,17 +221,17 @@ Set `AI_PROVIDER=openai` (or `AI_PROVIDER=gemini`) and provide `AI_API_KEY` in `
 
 ### Notes on Payment Webhook Secret
 
-For local/challenge testing, configure `PAYMENT_WEBHOOK_SECRET` in `backend/.env` or your test runner environment (e.g. `whsec_aiopen_r2_test`). Never hardcode secrets in application source code or commit them to Git.
+For local/challenge testing, configure `PAYMENT_WEBHOOK_SECRET` in `backend/.env` or your test runner environment (e.g. `whsec_ai_open_r2_test`, the published challenge test value). Never hardcode secrets in application source code or commit them to Git.
 
 ## Final Submission Checklist
 
-- [x] M1–M7 implemented and passing (`8/8` test suites, including 100-rider / 300-order concurrency test)
+- [x] M1–M7 implemented and passing (`9/9` test suites, 48 tests, including 100-rider / 300-order concurrency test)
 - [x] Test database safety guards preserved (`tomato_live_test` on port `5433` only)
 - [x] Swagger / OpenAPI 3.0.3 documentation complete at `/docs/`
 - [x] `README.md`, `ARCHITECTURE.md`, and `backend/.env.example` updated (placeholders only)
 - [x] `render.yaml` and `backend/Dockerfile` prepared for cloud deployment
 - [x] `backend/.env` ignored by Git and zero secrets tracked/committed
-- [x] Deployed to Render (`https://tomato-live-backend-alw3.onrender.com`) with `/health` and `/docs/` verified `200`
+- [x] Deployed to Render (`https://tomato-live-backend-alw3.onrender.com`) with `/health` reporting both stores up
 - [ ] Run live end-to-end signed webhook + order + dispatch + SSE smoke test against Render (requires explicit authorization if creating test data on production)
 - [ ] Configure `AI_PROVIDER` and `AI_API_KEY` if live LLM responses are required instead of deterministic fallback
 - [ ] Set `ENABLE_EVAL_ENDPOINTS=false` on Render after challenge evaluation completes

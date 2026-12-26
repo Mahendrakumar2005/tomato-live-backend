@@ -23,6 +23,7 @@ async function dispatchOrder(
     radiusKm = env.DISPATCH_RADIUS_KM,
     offerTimeoutSeconds = env.DISPATCH_OFFER_TIMEOUT_SECONDS,
     offlineSeconds = env.RIDER_OFFLINE_SECONDS,
+    recordNoRider = true, // false for sweeper retries, to avoid an event every few seconds
   } = {},
 ) {
   await markStaleRidersOffline(offlineSeconds).catch((err) => {
@@ -75,7 +76,7 @@ async function dispatchOrder(
       }
 
       if (nearbyIds.length === 0) {
-        await recordOrderEvent(client, orderId, 'DISPATCH_NO_RIDER', { radius_km: radiusKm }, null, order.status);
+        if (recordNoRider) await recordOrderEvent(client, orderId, 'DISPATCH_NO_RIDER', { radius_km: radiusKm }, null, order.status);
         return { dispatched: false, reason: 'NO_ELIGIBLE_RIDER' };
       }
 
@@ -133,7 +134,7 @@ async function dispatchOrder(
       }
 
       if (!chosen) {
-        await recordOrderEvent(client, orderId, 'DISPATCH_NO_RIDER', { radius_km: radiusKm }, null, order.status);
+        if (recordNoRider) await recordOrderEvent(client, orderId, 'DISPATCH_NO_RIDER', { radius_km: radiusKm }, null, order.status);
         return { dispatched: false, reason: 'NO_ELIGIBLE_RIDER' };
       }
 
@@ -183,7 +184,7 @@ async function dispatchOrder(
       distance_m: outcome.offer.distance_m,
       expires_at: outcome.offer.expires_at,
     });
-  } else if (!outcome.dispatched && outcome.reason === 'NO_ELIGIBLE_RIDER') {
+  } else if (recordNoRider && !outcome.dispatched && outcome.reason === 'NO_ELIGIBLE_RIDER') {
     trackingBus.emitOrderEvent(orderId, 'dispatch_pending', {
       order_id: orderId,
       reason: 'NO_ELIGIBLE_RIDER',
@@ -458,11 +459,55 @@ async function rejectOffer(riderId, offerId, dispatchOptions = {}) {
   return { offer: rejected, fallback };
 }
 
+// Where the next retry batch starts, so old undeliverable orders cannot starve newer ones.
+let retryCursor = null;
+
+/**
+ * Retry READY orders that have no rider and no pending offer, e.g. because no rider
+ * was online or free when the order first became READY.
+ */
+async function retryUnassignedOrders({ limit = 50, dispatchOptions = {} } = {}) {
+  await markStaleRidersOffline(dispatchOptions.offlineSeconds ?? env.RIDER_OFFLINE_SECONDS);
+
+  const { rows } = await pool.query(
+    `SELECT o.id, o.created_at::text AS created_at
+       FROM orders o
+      WHERE o.status = 'READY'
+        AND o.rider_id IS NULL
+        AND NOT EXISTS (SELECT 1 FROM offers f WHERE f.order_id = o.id AND f.status = 'PENDING')
+        AND EXISTS (SELECT 1 FROM riders r WHERE r.is_online AND r.active_count < r.capacity)
+        AND ($2::timestamptz IS NULL OR (o.created_at, o.id) > ($2::timestamptz, $3::uuid))
+      ORDER BY o.created_at, o.id
+      LIMIT $1`,
+    [limit, retryCursor?.created_at ?? null, retryCursor?.id ?? null],
+  );
+  retryCursor = rows.length === limit ? rows[rows.length - 1] : null;
+
+  let dispatched = 0;
+  for (const { id } of rows) {
+    try {
+      const outcome = await dispatchOrder(id, { ...dispatchOptions, recordNoRider: false });
+      if (outcome.dispatched) dispatched += 1;
+    } catch (err) {
+      logger.error({ err, orderId: id }, 'Retry dispatch failed');
+    }
+  }
+  return dispatched;
+}
+
 function startDispatchSweeper(intervalMs = env.DISPATCH_SWEEP_INTERVAL_MS) {
-  const timer = setInterval(() => {
-    expirePendingOffers().catch((err) => {
-      logger.error({ err }, 'Dispatch expiry sweep error');
-    });
+  let running = false;
+  const timer = setInterval(async () => {
+    if (running) return; // never overlap a slow sweep
+    running = true;
+    try {
+      await expirePendingOffers();
+      await retryUnassignedOrders();
+    } catch (err) {
+      logger.error({ err }, 'Dispatch sweep error');
+    } finally {
+      running = false;
+    }
   }, intervalMs);
   timer.unref();
   return timer;
@@ -471,6 +516,7 @@ function startDispatchSweeper(intervalMs = env.DISPATCH_SWEEP_INTERVAL_MS) {
 module.exports = {
   dispatchOrder,
   expirePendingOffers,
+  retryUnassignedOrders,
   listRiderOffers,
   acceptOffer,
   rejectOffer,

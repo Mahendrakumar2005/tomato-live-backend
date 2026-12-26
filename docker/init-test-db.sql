@@ -1,1 +1,1 @@
-CREATE DATABASE tomato_test;
+CREATE DATABASE tomato_live_test;

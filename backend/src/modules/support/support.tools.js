@@ -120,6 +120,36 @@ function explainOrderState(order) {
   };
 }
 
+/** Name what an order is currently waiting on, using only stored data (no lateness thresholds). */
+async function classifyDelay(order) {
+  const reason = (code, detail) => ({ code, detail });
+  const { status, payment_status: payment, rider_id: riderId } = order;
+
+  if (status === 'DELIVERED' || status === 'CANCELLED') {
+    return reason('NOT_APPLICABLE', `The order is ${status}, so nothing is delaying it.`);
+  }
+  if (status === 'PLACED') {
+    if (payment === 'PENDING') return reason('AWAITING_PAYMENT', 'Payment has not been confirmed yet.');
+    if (payment === 'FAILED') return reason('PAYMENT_FAILED', 'The last payment attempt failed.');
+    return reason('AWAITING_RESTAURANT_ACCEPTANCE', 'The restaurant has not accepted the order yet.');
+  }
+  if (status === 'ACCEPTED') return reason('FOOD_PREPARING', 'The restaurant has not marked the food ready yet.');
+  if (!riderId) {
+    const { rowCount } = await pool.query(
+      "SELECT 1 FROM offers WHERE order_id = $1 AND status = 'PENDING' AND expires_at > now()",
+      [order.id],
+    );
+    return rowCount
+      ? reason('AWAITING_RIDER_RESPONSE', 'A rider has been offered the order and has not responded yet.')
+      : reason('NO_RIDER_AVAILABLE', 'No eligible rider is available nearby right now.');
+  }
+  const { is_online: online } = await getRiderLocation(riderId);
+  if (!online) return reason('RIDER_SIGNAL_LOST', 'The assigned rider has not sent a recent location update.');
+  return status === 'READY'
+    ? reason('RIDER_EN_ROUTE_TO_RESTAURANT', 'The assigned rider has not picked up the order yet.')
+    : reason('RIDER_EN_ROUTE_TO_CUSTOMER', 'The order is on its way to the delivery address.');
+}
+
 async function listCustomerRecentOrders(actor, limit = 5) {
   let query;
   if (actor.role === 'customer') {
@@ -181,7 +211,7 @@ const TOOL_DEFINITIONS = [
   },
   {
     name: 'explain_order_status',
-    description: 'Explain what the current order and payment status mean and what the next expected step is.',
+    description: 'Explain what the current order and payment status mean, classify what is delaying the order, and give the next expected step.',
     parameters: {
       type: 'object',
       properties: { order_id: { type: 'string', description: 'UUID of the order' } },
@@ -320,6 +350,7 @@ async function executeTool(name, args, actor) {
         found: true,
         order_id: order.id,
         ...explainOrderState(order),
+        delay_reason: await classifyDelay(order),
       };
     }
 
