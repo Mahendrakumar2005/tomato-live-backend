@@ -242,7 +242,7 @@ The production support test passed in deterministic fallback mode, which uses ba
 
 ### Evaluator setup and test accounts
 
-No shared production usernames, passwords, JWTs, API keys, or other credentials are published in this repository. Evaluators can create disposable customer, restaurant, and rider accounts through `POST /api/auth/register` and authenticate through `POST /api/auth/login`. For bulk challenge actors, use `POST /api/eval/actors` only while the challenge evaluation flag is enabled, with the request schema shown in the live OpenAPI documentation. Use newly generated credentials and do not reuse personal or production credentials.
+Do not commit or share production usernames, passwords, JWTs, API keys, or other credentials. Evaluators can create disposable customer, restaurant, and rider accounts through `POST /api/auth/register` and authenticate through `POST /api/auth/login`. For bulk challenge actors, use `POST /api/eval/actors` only while the challenge evaluation flag is enabled, with the request schema shown in the live OpenAPI documentation. Use newly generated credentials and do not reuse personal or production credentials.
 
 ### Final submission checklist
 
