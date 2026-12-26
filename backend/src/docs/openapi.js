@@ -19,6 +19,12 @@ const point = obj({
 });
 const errResp = (description) => ({ description, ...json({ $ref: '#/components/schemas/Error' }) });
 const bearer = [{ bearer: [] }];
+const query = (name, schema) => ({ name, in: 'query', required: false, schema });
+const paging = [query('limit', { type: 'integer', minimum: 1, maximum: 100 }), query('offset', { type: 'integer', minimum: 0 })];
+const itemParams = [
+  { name: 'id', in: 'path', required: true, schema: uuid },
+  { name: 'itemId', in: 'path', required: true, schema: uuid },
+];
 
 module.exports = {
   openapi: '3.0.3',
@@ -44,7 +50,7 @@ module.exports = {
         type: 'http',
         scheme: 'bearer',
         bearerFormat: 'JWT',
-        description: 'JWT signed with HS256 containing user ID (`sub`) and `role` (`customer`, `restaurant`, `rider`, `admin`).',
+        description: 'Paste only the `token` value returned by register or login, without quotes and without the word Bearer (Swagger adds it). Each role needs its own token.',
       },
       webhookSignature: {
         type: 'apiKey',
@@ -258,6 +264,7 @@ module.exports = {
           ),
           { role: 'customer', name: 'Asha', email: 'asha@example.com', password: 'strong-password' },
         ),
+        description: 'For `restaurant`, also send `location`: {"lat":30.9,"lng":75.8}. For `rider`, `capacity` is optional.',
         responses: {
           201: { description: 'User created', ...json({ $ref: '#/components/schemas/AuthResponse' }) },
           400: errResp('Validation error'),
@@ -308,6 +315,18 @@ module.exports = {
       },
     },
     '/api/orders': {
+      get: {
+        tags: ['Orders'],
+        summary: 'List your orders',
+        description: 'Customers, restaurants and riders see their own orders; admins see all. Newest first.',
+        security: bearer,
+        parameters: [query('status', { type: 'string', enum: ['PLACED', 'ACCEPTED', 'READY', 'PICKED_UP', 'DELIVERED', 'CANCELLED'] }), ...paging],
+        responses: {
+          200: { description: 'Orders', ...json(obj({ orders: { type: 'array', items: { type: 'object' } } })) },
+          400: errResp('Invalid query'),
+          401: errResp('Unauthenticated'),
+        },
+      },
       post: {
         tags: ['Orders'],
         summary: 'Create an order idempotently',
@@ -398,6 +417,50 @@ module.exports = {
           401: errResp('Unauthenticated'),
           403: errResp('Forbidden — no cross-customer leakage'),
           404: errResp('Order not found'),
+        },
+      },
+    },
+    '/api/restaurants': {
+      get: {
+        tags: ['Restaurants'],
+        summary: 'Browse restaurants',
+        description: 'Roles: any authenticated role. Newest first.',
+        security: bearer,
+        parameters: paging,
+        responses: {
+          200: { description: 'Restaurants', ...json(obj({ restaurants: { type: 'array', items: obj({ id: uuid, name: str, lat: num, lng: num, menu_item_count: int }) } })) },
+          400: errResp('Invalid limit or offset'),
+          401: errResp('Unauthenticated'),
+        },
+      },
+    },
+    '/api/restaurants/{id}/menu/{itemId}': {
+      patch: {
+        tags: ['Restaurants'],
+        summary: 'Update a menu item',
+        description: 'Roles: `restaurant` matching `:id` only. Send any of name, price, is_available.',
+        security: bearer,
+        parameters: itemParams,
+        requestBody: json(obj({ name: str, price: num, is_available: bool }, []), { price: 320 }),
+        responses: {
+          200: { description: 'Updated item', ...json({ $ref: '#/components/schemas/MenuItem' }) },
+          400: errResp('Validation error'),
+          401: errResp('Unauthenticated'),
+          403: errResp('Forbidden'),
+          404: errResp('Menu item not found'),
+        },
+      },
+      delete: {
+        tags: ['Restaurants'],
+        summary: 'Remove a menu item from sale',
+        description: 'Roles: `restaurant` matching `:id` only. The item is marked unavailable; past orders keep it.',
+        security: bearer,
+        parameters: itemParams,
+        responses: {
+          200: { description: 'Item marked unavailable', ...json({ $ref: '#/components/schemas/MenuItem' }) },
+          401: errResp('Unauthenticated'),
+          403: errResp('Forbidden'),
+          404: errResp('Menu item not found'),
         },
       },
     },
@@ -538,12 +601,18 @@ module.exports = {
         summary: 'Process signed payment webhook event',
         description:
           'Public webhook secured by HMAC-SHA256 signature verification over the exact raw request body. Supports `X-Webhook-Signature: t=<unix>,v1=<hex>` (recommended, replay-window checked) or `X-Webhook-Signature: sha256=<hex>` (optionally paired with `X-Webhook-Timestamp`). Event IDs are persisted idempotently in `payment_events`.',
-        security: [{ webhookSignature: [] }],
         parameters: [
+          {
+            name: 'X-Signature',
+            in: 'header',
+            required: false,
+            schema: str,
+            description: '`t=<unix>,v1=<hex>`, where hex is HMAC-SHA256 of `<t>.<raw body>`. Send this or X-Webhook-Signature.',
+          },
           {
             name: 'X-Webhook-Signature',
             in: 'header',
-            required: true,
+            required: false,
             schema: str,
             description: 'HMAC-SHA256 hex signature over raw body (`sha256=<hex>` or `t=<unix>,v1=<hex>`).',
           },

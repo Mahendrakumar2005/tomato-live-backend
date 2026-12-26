@@ -4,7 +4,7 @@ const crypto = require('node:crypto');
 const { authenticate } = require('../../middleware/auth');
 const { validateBody } = require('../../middleware/validate');
 const { pool } = require('../../db/pool');
-const { createOrder, getOrder, transitionOrder } = require('./orders.service');
+const { createOrder, listOrders, getOrder, transitionOrder } = require('./orders.service');
 const { getRiderLocation } = require('../riders/riders.service');
 const { trackingBus } = require('../../lib/events');
 const { estimateEta } = require('../../lib/geo');
@@ -49,6 +49,12 @@ const statusSchema = z.object({
   status: z.enum(['ACCEPTED', 'READY', 'PICKED_UP', 'DELIVERED', 'CANCELLED']),
 });
 
+const listSchema = z.object({
+  status: z.enum(['PLACED', 'ACCEPTED', 'READY', 'PICKED_UP', 'DELIVERED', 'CANCELLED']).optional(),
+  limit: z.coerce.number().int().min(1).max(100).default(20),
+  offset: z.coerce.number().int().min(0).default(0),
+});
+
 function writeSseEvent(res, event, data) {
   if (res.writableEnded || res.destroyed) return;
   res.write(`event: ${event}\n`);
@@ -77,8 +83,35 @@ router.post('/', authenticate, validateBody(createSchema), async (req, res) => {
   res.status(result.replayed ? 200 : 201).json(result.order);
 });
 
+router.get('/', authenticate, async (req, res) => {
+  const query = listSchema.safeParse(req.query);
+  if (!query.success) throw new AppError(400, 'VALIDATION_ERROR', 'Invalid status, limit or offset');
+  res.json({ orders: await listOrders(req.user, query.data) });
+});
+
 router.get('/:id/track', authenticate, async (req, res) => {
   assertValidUuid(req.params.id);
+  await getOrder(req.params.id, req.user); // authorise before subscribing
+
+  // Subscribe before reading the snapshot; events arriving meanwhile are held back.
+  const pending = [];
+  let live = false;
+  let cleanedUp = false;
+  let heartbeat;
+  const send = ({ event, data }) => writeSseEvent(res, event, sanitizeTrackingEvent(req.user, event, data));
+  const unsubscribe = trackingBus.subscribeOrder(req.params.id, (message) => {
+    if (live) send(message);
+    else pending.push(message);
+  });
+  const cleanup = () => {
+    if (cleanedUp) return;
+    cleanedUp = true;
+    if (heartbeat) clearInterval(heartbeat);
+    unsubscribe();
+  };
+  res.on('close', cleanup);
+  if (res.destroyed) cleanup();
+
   const order = await getOrder(req.params.id, req.user);
 
   let riderLocation = null;
@@ -133,21 +166,9 @@ router.get('/:id/track', authenticate, async (req, res) => {
     ...(eta && { eta_minutes: eta.eta_minutes, distance_km: eta.distance_km }),
   });
 
-  let cleanedUp = false;
-  let heartbeat;
-  let unsubscribe = () => {};
-
-  const cleanup = () => {
-    if (cleanedUp) return;
-    cleanedUp = true;
-    if (heartbeat) clearInterval(heartbeat);
-    unsubscribe();
-  };
-
-  unsubscribe = trackingBus.subscribeOrder(order.id, ({ event, data }) => {
-    const safeData = sanitizeTrackingEvent(req.user, event, data);
-    writeSseEvent(res, event, safeData);
-  });
+  pending.splice(0).forEach(send);
+  live = true;
+  if (cleanedUp) return;
 
   const heartbeatMs = req.app.get('sseHeartbeatMs') || 15000;
   heartbeat = setInterval(() => {
@@ -159,8 +180,6 @@ router.get('/:id/track', authenticate, async (req, res) => {
   }, heartbeatMs);
   heartbeat.unref();
 
-  req.on('close', cleanup);
-  res.on('close', cleanup);
 });
 
 router.get('/:id', authenticate, async (req, res) => {

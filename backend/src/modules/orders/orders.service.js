@@ -109,6 +109,26 @@ async function createOrder(customerId, key, requestHash, body) {
   }
 }
 
+const OWNER_COLUMN = { customer: 'customer_id', restaurant: 'restaurant_id', rider: 'rider_id' };
+
+/** Newest orders visible to the caller: their own, or every order for an admin. */
+async function listOrders(actor, { status = null, limit = 20, offset = 0 } = {}) {
+  const column = OWNER_COLUMN[actor.role];
+  if (!column && actor.role !== 'admin') throw new AppError(403, 'FORBIDDEN', 'Role cannot view orders');
+  const params = [status, limit, offset];
+  if (column) params.push(actor.id);
+  const { rows } = await pool.query(
+    `SELECT id, customer_id, restaurant_id, rider_id, status, payment_status, total, created_at, updated_at
+       FROM orders
+      WHERE ($1::order_status IS NULL OR status = $1::order_status)
+        ${column ? `AND ${column} = $4` : ''}
+      ORDER BY created_at DESC, id
+      LIMIT $2 OFFSET $3`,
+    params,
+  );
+  return rows;
+}
+
 async function getOrder(id, actor) {
   const order = await fetchOrder(pool, id);
   if (actor.role === 'customer' && order.customer_id !== actor.id) throw new AppError(403, 'FORBIDDEN', 'Cannot view another customer\'s order');
@@ -144,6 +164,7 @@ function allowedTransition(role, current, target, order, actorId) {
 async function transitionOrder(id, actor, target) {
   let previousStatus;
   let shouldDispatch = false;
+  let refundDue = false;
 
   const updatedOrder = await withTransaction(async (client) => {
     const order = (await client.query('SELECT * FROM orders WHERE id = $1 FOR UPDATE', [id])).rows[0];
@@ -162,9 +183,14 @@ async function transitionOrder(id, actor, target) {
     previousStatus = order.status;
     shouldDispatch = target === 'READY' && !order.rider_id;
 
+    refundDue = target === 'CANCELLED' && order.payment_status === 'PAID';
     await client.query(
-      'UPDATE orders SET status = $1, updated_at = now() WHERE id = $2',
-      [target, id],
+      `UPDATE orders
+          SET status = $1,
+              payment_status = CASE WHEN $3 THEN 'REFUND_PENDING'::payment_status ELSE payment_status END,
+              updated_at = now()
+        WHERE id = $2`,
+      [target, id, refundDue],
     );
     await client.query(
       `INSERT INTO order_events (order_id, type, from_status, to_status, actor_id)
@@ -201,6 +227,14 @@ async function transitionOrder(id, actor, target) {
     updated_at: updatedOrder.updated_at,
   });
 
+  if (refundDue) {
+    trackingBus.emitOrderEvent(id, 'payment_status', {
+      order_id: id,
+      payment_status: 'REFUND_PENDING',
+      order_status: target,
+    });
+  }
+
   if (shouldDispatch) {
     try {
       await dispatchOrder(id);
@@ -213,4 +247,4 @@ async function transitionOrder(id, actor, target) {
   return updatedOrder;
 }
 
-module.exports = { createOrder, getOrder, transitionOrder, fetchOrder };
+module.exports = { createOrder, listOrders, getOrder, transitionOrder, fetchOrder };
