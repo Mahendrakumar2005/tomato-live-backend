@@ -14,15 +14,17 @@ Tomato Live is an Express 5 backend for the AI Open Round 2 challenge implementi
 
 ## Milestone Status
 
-| Requirement | Local automated tests | Production |
+| Requirement | Local automated tests | Production verification |
 |---|---|---|
-| M1 Authentication and RBAC | Passing | Auth guard checked |
-| M2 Order state machine and idempotency | Passing | Not tested end to end |
-| M3 Rider GPS tracking and offline detection | Passing | Not tested end to end |
-| M4 Dispatch, 30s offer expiry, fallback and retry | Passing | Not tested end to end |
-| M5 Live order tracking (SSE) | Passing | Not tested end to end |
-| M6 Signed payment webhooks | Passing | Unsigned requests rejected; signed flow not tested |
-| M7 AI support with tools and delay reasons | Passing (AI provider mocked) | Not tested with a live provider |
+| M1 Authentication and RBAC | Passing | Registration/login, missing/invalid tokens, role restrictions and ownership checks passed |
+| M2 Order state machine and idempotency | Passing | Two orders completed; duplicate idempotency key, changed-body conflict and invalid transitions checked |
+| M3 Rider GPS tracking and offline detection | Passing | GPS update, online status and 65-second offline detection passed |
+| M4 Dispatch, 30s offer expiry, fallback and retry | Passing | Nearest-rider selection, capacity limit, rejection fallback, 30-second expiry and expired-offer rejection passed |
+| M5 Live order tracking (SSE) | Passing | SSE snapshot, ordered status events, rider location and ETA passed; location hidden after delivery |
+| M6 Signed payment webhooks | Passing | Valid timestamped HMAC, forged/missing/expired signature rejection and replay protection passed |
+| M7 AI support with tools and delay reasons | Passing (provider-mocked tests) | Production support endpoint returned database-backed order status and pre-delivery rider location in deterministic fallback mode; live external LLM provider was not verified |
+
+**Production E2E run:** 2026-12-26, run ID `093a04ff`. All **68 checks** reported by the script passed against the deployed Render API. The run created two test orders and disposable test accounts. This verifies the scenarios exercised by the script, not every possible edge case.
 
 ## Technology Stack
 
@@ -223,15 +225,33 @@ Set `AI_PROVIDER=openai` (or `AI_PROVIDER=gemini`) and provide `AI_API_KEY` in `
 
 For local/challenge testing, configure `PAYMENT_WEBHOOK_SECRET` in `backend/.env` or your test runner environment (e.g. `whsec_ai_open_r2_test`, the published challenge test value). Never hardcode secrets in application source code or commit them to Git.
 
-## Final Submission Checklist
+## Verification & Submission Notes
 
-- [x] M1–M7 implemented and passing (`9/9` test suites, 48 tests, including 100-rider / 300-order concurrency test)
-- [x] Test database safety guards preserved (`tomato_live_test` on port `5433` only)
-- [x] Swagger / OpenAPI 3.0.3 documentation complete at `/docs/`
-- [x] `README.md`, `ARCHITECTURE.md`, and `backend/.env.example` updated (placeholders only)
-- [x] `render.yaml` and `backend/Dockerfile` prepared for cloud deployment
-- [x] `backend/.env` ignored by Git and zero secrets tracked/committed
-- [x] Deployed to Render (`https://tomato-live-backend-alw3.onrender.com`) with `/health` reporting both stores up
-- [ ] Run live end-to-end signed webhook + order + dispatch + SSE smoke test against Render (requires explicit authorization if creating test data on production)
-- [ ] Configure `AI_PROVIDER` and `AI_API_KEY` if live LLM responses are required instead of deterministic fallback
-- [ ] Set `ENABLE_EVAL_ENDPOINTS=false` on Render after challenge evaluation completes
+### Automated and production test evidence
+
+- Local automated suite: **10 suites, 54 tests passed** (reported from the final local run).
+- Production smoke/E2E script: **all 68 reported checks passed**, run ID `093a04ff`, completed 2026-12-26.
+- Production checks covered health and API documentation, authentication/RBAC, menu access, idempotent order creation, signed payment webhooks, rider dispatch and fallback, offer expiry, GPS/offline detection, SSE tracking/ETA, support fallback, delivery, and post-delivery location privacy.
+- The production script used the deployed Render API and created disposable test accounts plus two test orders. It did not constitute exhaustive load, resilience, or every-edge-case testing.
+
+### AI usage log
+
+AI coding assistants were used as development aids for implementation suggestions, debugging, test planning, documentation review, and interpreting test output. The resulting code and behavior were checked through the project's automated tests and the production E2E script. The developer remains responsible for understanding and explaining the implementation and design decisions.
+
+The production support test passed in deterministic fallback mode, which uses backend data/tools. A live external OpenAI or Gemini provider response was **not** part of the reported production verification.
+
+### Evaluator setup and test accounts
+
+No shared production usernames, passwords, JWTs, API keys, or other credentials are published in this repository. Evaluators can create disposable customer, restaurant, and rider accounts through `POST /api/auth/register` and authenticate through `POST /api/auth/login`. For bulk challenge actors, use `POST /api/eval/actors` only while the challenge evaluation flag is enabled, with the request schema shown in the live OpenAPI documentation. Use newly generated credentials and do not reuse personal or production credentials.
+
+### Final submission checklist
+
+- [x] M1–M7 implementation and the tested scenarios documented above.
+- [x] Test database safety guards target only the dedicated local `tomato_live_test` database on port `5433`.
+- [x] Swagger / OpenAPI documentation available at `/docs/`.
+- [x] `README.md`, `ARCHITECTURE.md`, and `backend/.env.example` are present in the repository.
+- [x] Render deployment is live; `/health` reports PostgreSQL and Redis up.
+- [x] Production E2E script completed with all reported checks passing.
+- [ ] Before submission, independently review the complete Git history and repository settings for accidentally committed secrets; this README does not claim a separate historical secret scan.
+- [ ] Keep `ENABLE_EVAL_ENDPOINTS=true` during the challenge evaluation window if the evaluator requires `POST /api/eval/actors`; disable it only after evaluation is complete.
+- [ ] Keep the Render service and its required database/cache services available through the competition's required hosting period.
