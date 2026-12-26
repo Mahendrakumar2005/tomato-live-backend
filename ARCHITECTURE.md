@@ -71,6 +71,7 @@ Express 5 (Helmet, CORS, Pino HTTP with header redaction)
 - On connect, the stream sends an initial `snapshot` event (order status, payment status, assigned rider ID, latest rider location if available).
 - Subsequent live events (`order_status`, `payment_status`, `rider_assigned`, sanitized `dispatch_offer`, `rider_location`) are pushed via `src/lib/events.js`.
 - Periodic `: heartbeat <iso>` comments keep proxies/connections alive (`SSE_HEARTBEAT_MS`, default 15s).
+- Finished orders (`DELIVERED`, `CANCELLED`) expose no rider location in the snapshot or support tools.
 - On client disconnect (`req.on('close')` / `res.on('close')`), listeners and heartbeat intervals are cleaned up deterministically.
 - **Horizontal scaling note:** In a multi-instance deployment, `TrackingBus` can be bridged across instances with a dedicated Redis Pub/Sub subscriber adapter (`order:<id>` channels).
 
@@ -78,9 +79,7 @@ Express 5 (Helmet, CORS, Pino HTTP with header redaction)
 
 - `/api/payments` is mounted **above** `express.json()` using `express.raw({ type: ['application/json', 'application/*+json'], limit: '100kb' })` so HMAC verification runs against the exact raw bytes received.
 - Secret is loaded exclusively from `PAYMENT_WEBHOOK_SECRET` (never hardcoded). If missing, the endpoint fails closed with `503 WEBHOOK_NOT_CONFIGURED`.
-- Verification supports `crypto.timingSafeEqual` for:
-  - `X-Webhook-Signature: t=<unix>,v1=<hex>` (signed payload `<t>.<rawBody>`, replay window enforced against `PAYMENT_WEBHOOK_TOLERANCE_SECONDS`, default 300s).
-  - `X-Webhook-Signature: sha256=<hex>` (raw body HMAC, optionally paired with `X-Webhook-Timestamp` for replay-window enforcement).
+- Only `X-Signature: t=<unix>,v1=<hex>` is accepted, where hex is HMAC-SHA256 of `<t>.<raw body>`, compared with `crypto.timingSafeEqual`. Timestamps outside `PAYMENT_WEBHOOK_TOLERANCE_SECONDS` (default 300s) are rejected.
 - Idempotency & replay defense: `event_id` is inserted into `payment_events` (PK) with `ON CONFLICT DO NOTHING`. Duplicate deliveries return `200 { received: true, duplicate: true }` with zero double-mutation.
 - State safety inside a row-locked transaction:
   - Amount mismatches (when `amount` is supplied) are rejected (`400 AMOUNT_MISMATCH`).

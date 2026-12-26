@@ -55,8 +55,8 @@ module.exports = {
       webhookSignature: {
         type: 'apiKey',
         in: 'header',
-        name: 'X-Webhook-Signature',
-        description: 'HMAC-SHA256 signature over raw request bytes (`sha256=<hex>`) or timestamped payload (`t=<unix>,v1=<hex>`).',
+        name: 'X-Signature',
+        description: '`t=<unix>,v1=<hex>`, where hex is HMAC-SHA256 of `<t>.<raw body>`.',
       },
     },
     schemas: {
@@ -600,28 +600,14 @@ module.exports = {
         tags: ['Payments'],
         summary: 'Process signed payment webhook event',
         description:
-          'Public webhook secured by HMAC-SHA256 signature verification over the exact raw request body. Supports `X-Webhook-Signature: t=<unix>,v1=<hex>` (recommended, replay-window checked) or `X-Webhook-Signature: sha256=<hex>` (optionally paired with `X-Webhook-Timestamp`). Event IDs are persisted idempotently in `payment_events`.',
+          'Public webhook. Requires `X-Signature: t=<unix seconds>,v1=<hex>`, where hex is HMAC-SHA256 of `<t>.<exact raw body>`. Missing or old timestamps are rejected. Event IDs are stored in `payment_events`, so a repeated event changes nothing.',
         parameters: [
           {
             name: 'X-Signature',
             in: 'header',
-            required: false,
+            required: true,
             schema: str,
-            description: '`t=<unix>,v1=<hex>`, where hex is HMAC-SHA256 of `<t>.<raw body>`. Send this or X-Webhook-Signature.',
-          },
-          {
-            name: 'X-Webhook-Signature',
-            in: 'header',
-            required: false,
-            schema: str,
-            description: 'HMAC-SHA256 hex signature over raw body (`sha256=<hex>` or `t=<unix>,v1=<hex>`).',
-          },
-          {
-            name: 'X-Webhook-Timestamp',
-            in: 'header',
-            required: false,
-            schema: str,
-            description: 'Optional Unix epoch seconds timestamp for replay protection.',
+            description: '`t=<unix>,v1=<64 hex characters>`',
           },
         ],
         requestBody: json(

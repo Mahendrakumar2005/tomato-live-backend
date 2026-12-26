@@ -125,6 +125,7 @@ async function main() {
   stopAgain();
   console.log(`reconnect snapshot status: ${again[0]?.data.status}`);
 
+  if (again[0].data.rider_location !== null) throw new Error('Finished order still shows the rider location');
   if (missing.length) throw new Error(`Missing tracking events: ${missing.join(', ')}`);
   if (final.status !== 'DELIVERED' || again[0]?.data.status !== 'DELIVERED') throw new Error('Order not DELIVERED');
   console.log('WORKFLOW PASSED');

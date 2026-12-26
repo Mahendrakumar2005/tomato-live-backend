@@ -114,8 +114,9 @@ router.get('/:id/track', authenticate, async (req, res) => {
 
   const order = await getOrder(req.params.id, req.user);
 
+  const finished = ['DELIVERED', 'CANCELLED'].includes(order.status);
   let riderLocation = null;
-  if (order.rider_id) {
+  if (order.rider_id && !finished) {
     try {
       const loc = await getRiderLocation(order.rider_id);
       if (loc.lat !== null && loc.lng !== null) {
@@ -133,7 +134,7 @@ router.get('/:id/track', authenticate, async (req, res) => {
   }
 
   let eta = null;
-  if (!['DELIVERED', 'CANCELLED'].includes(order.status)) {
+  if (!finished) {
     const restRow = (await pool.query(
       'SELECT lat, lng FROM restaurants WHERE user_id = $1',
       [order.restaurant_id],

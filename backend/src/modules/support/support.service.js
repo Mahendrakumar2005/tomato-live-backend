@@ -70,7 +70,9 @@ function buildFallbackAnswer(orderId, toolResults, question = '') {
 
   const rider = byName.get('get_rider_info');
   if (rider?.found) {
-    if (rider.assigned) {
+    if (rider.assigned && rider.message) {
+      lines.push(`Rider: ${rider.rider.name}. ${rider.message}`);
+    } else if (rider.assigned) {
       const onlineText = rider.rider.is_online ? 'online' : 'currently offline';
       const locText = rider.rider.location
         ? ` Last known location: (${rider.rider.location.lat.toFixed(4)}, ${rider.rider.location.lng.toFixed(4)}).`

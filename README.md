@@ -176,7 +176,7 @@ npm test
 | `GET /api/riders/:id/offers` | Bearer (self `rider` or `admin`) | List dispatch offers (lazily expires overdue offers) |
 | `POST /api/riders/:id/offers/:offerId/accept` | Bearer (self `rider`) | Atomically accept offer with row-level locking |
 | `POST /api/riders/:id/offers/:offerId/reject` | Bearer (self `rider`) | Reject offer and immediately trigger fallback dispatch |
-| `POST /api/payments/webhook` | HMAC-SHA256 raw body signature | Idempotent, replay-protected payment webhook |
+| `POST /api/payments/webhook` | `X-Signature: t=<unix>,v1=<hmac>` | Idempotent, replay-protected payment webhook |
 | `POST /api/support/ask` | Bearer (any role, scoped tools) | AI customer support with real DB tools & fallback |
 
 To place an order: the restaurant adds a menu item, the customer reads the menu, then sends `POST /api/orders` with that `menu_item_id`.

@@ -11,11 +11,7 @@ const app = createApp({ enableEval: true, webhookSecret: TEST_WEBHOOK_SECRET, we
 const unconfiguredApp = createApp({ enableEval: true, webhookSecret: null });
 const auth = (token) => ({ Authorization: `Bearer ${token}` });
 
-function signRaw(rawBody, secret = TEST_WEBHOOK_SECRET) {
-  return `sha256=${hmacSha256Hex(secret, rawBody)}`;
-}
-
-function signTimestamped(rawBody, timestampSeconds, secret = TEST_WEBHOOK_SECRET) {
+function signTimestamped(rawBody, timestampSeconds = Math.floor(Date.now() / 1000), secret = TEST_WEBHOOK_SECRET) {
   const sig = hmacSha256Hex(secret, `${timestampSeconds}.${rawBody}`);
   return `t=${timestampSeconds},v1=${sig}`;
 }
@@ -73,7 +69,7 @@ describe('M6 Payment Webhook Security', () => {
     const res = await request(unconfiguredApp)
       .post('/api/payments/webhook')
       .set('Content-Type', 'application/json')
-      .set('X-Webhook-Signature', signRaw(raw))
+      .set('X-Signature', signTimestamped(raw))
       .send(raw);
 
     expect(res.status).toBe(503);
@@ -94,7 +90,7 @@ describe('M6 Payment Webhook Security', () => {
     const wrongSecret = await request(app)
       .post('/api/payments/webhook')
       .set('Content-Type', 'application/json')
-      .set('X-Webhook-Signature', signRaw(raw, 'whsec_wrong_secret'))
+      .set('X-Signature', signTimestamped(raw, undefined, 'whsec_wrong_secret'))
       .send(raw);
     expect(wrongSecret.status).toBe(401);
 
@@ -103,7 +99,7 @@ describe('M6 Payment Webhook Security', () => {
     const tampered = await request(app)
       .post('/api/payments/webhook')
       .set('Content-Type', 'application/json')
-      .set('X-Webhook-Signature', signRaw(raw))
+      .set('X-Signature', signTimestamped(raw))
       .send(tamperedBytes);
     expect(tampered.status).toBe(401);
 
@@ -112,12 +108,35 @@ describe('M6 Payment Webhook Security', () => {
     const modified = await request(app)
       .post('/api/payments/webhook')
       .set('Content-Type', 'application/json')
-      .set('X-Webhook-Signature', signRaw(raw))
+      .set('X-Signature', signTimestamped(raw))
       .send(modifiedPayload);
     expect(modified.status).toBe(401);
 
     const dbOrder = await pool.query('SELECT payment_status FROM orders WHERE id = $1', [order.id]);
     expect(dbOrder.rows[0].payment_status).toBe('PENDING');
+  });
+
+  test('rejects signatures without a timestamp, and the old header name', async () => {
+    const order = await createOrder('no-timestamp');
+    const raw = JSON.stringify({ event_id: 'evt_no_ts', order_id: order.id, type: 'payment.succeeded' });
+    const bodyOnly = hmacSha256Hex(TEST_WEBHOOK_SECRET, raw);
+    const good = signTimestamped(raw);
+    const post = (headers) => request(app).post('/api/payments/webhook')
+      .set('Content-Type', 'application/json').set(headers).send(raw);
+
+    for (const headers of [
+      { 'X-Signature': bodyOnly },
+      { 'X-Signature': `sha256=${bodyOnly}` },
+      { 'X-Signature': `v1=${good.split('v1=')[1]}` },
+      { 'X-Signature': bodyOnly, 'X-Webhook-Timestamp': String(Math.floor(Date.now() / 1000)) },
+      { 'X-Webhook-Signature': good },
+    ]) {
+      const res = await post(headers);
+      expect(res.status).toBe(401);
+      expect(res.body.error.code).toBe('INVALID_SIGNATURE');
+    }
+    const { rows } = await pool.query('SELECT payment_status FROM orders WHERE id = $1', [order.id]);
+    expect(rows[0].payment_status).toBe('PENDING');
   });
 
   test('blocks replay attacks with expired timestamp signatures', async () => {
@@ -128,7 +147,7 @@ describe('M6 Payment Webhook Security', () => {
     const res = await request(app)
       .post('/api/payments/webhook')
       .set('Content-Type', 'application/json')
-      .set('X-Webhook-Signature', signTimestamped(raw, staleTs))
+      .set('X-Signature', signTimestamped(raw, staleTs))
       .send(raw);
 
     expect(res.status).toBe(401);
@@ -157,8 +176,8 @@ describe('M6 Payment Webhook Security', () => {
 
     // Concurrent duplicate webhook deliveries -> only one applies.
     const responses = await Promise.all([
-      request(app).post('/api/payments/webhook').set('Content-Type', 'application/json').set('X-Webhook-Signature', sig).send(raw),
-      request(app).post('/api/payments/webhook').set('Content-Type', 'application/json').set('X-Webhook-Signature', sig).send(raw),
+      request(app).post('/api/payments/webhook').set('Content-Type', 'application/json').set('X-Signature', sig).send(raw),
+      request(app).post('/api/payments/webhook').set('Content-Type', 'application/json').set('X-Signature', sig).send(raw),
     ]);
     expect(responses.map((r) => r.status)).toEqual([200, 200]);
     expect(responses.filter((r) => r.body.duplicate === false)).toHaveLength(1);
@@ -182,7 +201,7 @@ describe('M6 Payment Webhook Security', () => {
     const failRes = await request(app)
       .post('/api/payments/webhook')
       .set('Content-Type', 'application/json')
-      .set('X-Webhook-Signature', signRaw(failRaw))
+      .set('X-Signature', signTimestamped(failRaw))
       .send(failRaw);
     expect(failRes.status).toBe(200);
     expect(failRes.body.payment_status).toBe('PAID');
@@ -197,7 +216,7 @@ describe('M6 Payment Webhook Security', () => {
     const mismatch = await request(app)
       .post('/api/payments/webhook')
       .set('Content-Type', 'application/json')
-      .set('X-Webhook-Signature', signRaw(mismatchRaw))
+      .set('X-Signature', signTimestamped(mismatchRaw))
       .send(mismatchRaw);
     expect(mismatch.status).toBe(400);
     expect(mismatch.body.error.code).toBe('AMOUNT_MISMATCH');
@@ -207,7 +226,7 @@ describe('M6 Payment Webhook Security', () => {
     const failRes = await request(app)
       .post('/api/payments/webhook')
       .set('Content-Type', 'application/json')
-      .set('X-Webhook-Signature', signRaw(failRaw))
+      .set('X-Signature', signTimestamped(failRaw))
       .send(failRaw);
     expect(failRes.status).toBe(200);
     expect(failRes.body.payment_status).toBe('FAILED');
@@ -223,7 +242,7 @@ describe('M6 Payment Webhook Security', () => {
     const retryRes = await request(app)
       .post('/api/payments/webhook')
       .set('Content-Type', 'application/json')
-      .set('X-Webhook-Signature', signRaw(retryRaw))
+      .set('X-Signature', signTimestamped(retryRaw))
       .send(retryRaw);
     expect(retryRes.status).toBe(200);
     expect(retryRes.body.payment_status).toBe('PAID');
@@ -236,7 +255,7 @@ describe('M6 Payment Webhook Security', () => {
     const latePay = await request(app)
       .post('/api/payments/webhook')
       .set('Content-Type', 'application/json')
-      .set('X-Webhook-Signature', signRaw(latePayRaw))
+      .set('X-Signature', signTimestamped(latePayRaw))
       .send(latePayRaw);
     expect(latePay.status).toBe(200);
     expect(latePay.body.payment_status).toBe('REFUND_PENDING');

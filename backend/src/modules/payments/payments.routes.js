@@ -23,13 +23,9 @@ router.post('/webhook', async (req, res) => {
     : env.PAYMENT_WEBHOOK_SECRET;
   const toleranceSeconds = req.app.get('webhookToleranceSeconds') || env.PAYMENT_WEBHOOK_TOLERANCE_SECONDS;
 
-  const signatureHeader = req.get('X-Webhook-Signature') || req.get('X-Signature') || req.get('Stripe-Signature');
-  const timestampHeader = req.get('X-Webhook-Timestamp');
-
   verifyWebhookSignature({
     rawBody: req.body,
-    signatureHeader,
-    timestampHeader,
+    signatureHeader: req.get('X-Signature'),
     secret,
     toleranceSeconds,
   });

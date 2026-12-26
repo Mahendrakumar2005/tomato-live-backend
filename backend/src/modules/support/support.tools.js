@@ -292,6 +292,16 @@ async function executeTool(name, args, actor) {
       if (!order.rider_id) {
         return { found: true, order_id: order.id, assigned: false, message: 'No rider is currently assigned to this order.' };
       }
+      if (['DELIVERED', 'CANCELLED'].includes(order.status)) {
+        const { rows } = await pool.query('SELECT name FROM users WHERE id = $1', [order.rider_id]);
+        return {
+          found: true,
+          order_id: order.id,
+          assigned: true,
+          rider: { id: order.rider_id, name: rows[0]?.name || 'Assigned Rider' },
+          message: 'Live rider details are not shared for finished orders.',
+        };
+      }
       const riderRow = (await pool.query(
         `SELECT u.name, r.is_online, r.last_ping_at
            FROM riders r

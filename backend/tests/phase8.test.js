@@ -5,7 +5,7 @@ const redis = require('../src/lib/redis');
 const { pool } = require('../src/db/pool');
 const { assertTestDatabase } = require('./database-safety');
 const { hmacSha256Hex } = require('../src/modules/payments/payments.service');
-const { retryUnassignedOrders } = require('../src/modules/dispatch/dispatch.service');
+const { retryUnassignedOrders, expirePendingOffers } = require('../src/modules/dispatch/dispatch.service');
 const { RIDER_GEO_KEY, RIDER_LAST_SEEN_KEY, riderMetaKey } = require('../src/modules/riders/riders.service');
 
 const SECRET = 'whsec_ai_open_r2_test';
@@ -67,8 +67,9 @@ describe('full order flow through the public API only', () => {
     expect(await delayCode()).toBe('AWAITING_PAYMENT');
 
     const raw = JSON.stringify({ event_id: 'evt_e2e', order_id: orderId, type: 'payment.succeeded', amount: 499 });
+    const t = Math.floor(Date.now() / 1000);
     const paid = await request(app).post('/api/payments/webhook').set('Content-Type', 'application/json')
-      .set('X-Webhook-Signature', `sha256=${hmacSha256Hex(SECRET, raw)}`).send(raw);
+      .set('X-Signature', `t=${t},v1=${hmacSha256Hex(SECRET, `${t}.${raw}`)}`).send(raw);
     expect(paid.body.payment_status).toBe('PAID');
     expect((await setStatus(restaurant, 'ACCEPTED')).status).toBe(200);
     expect(await delayCode()).toBe('FOOD_PREPARING');
@@ -111,5 +112,53 @@ describe('full order flow through the public API only', () => {
     expect(await delayCode()).toBe('RIDER_EN_ROUTE_TO_CUSTOMER');
     expect((await setStatus(rider, 'DELIVERED')).status).toBe(200);
     expect(await delayCode()).toBe('NOT_APPLICABLE');
+
+    // The rider keeps moving after delivery; the finished order must not show it.
+    const support = await request(app).post('/api/support/ask').set(auth(customer.token))
+      .send({ question: 'Where is my rider?', order_id: orderId });
+    expect(support.body.data.get_rider_info.rider).toEqual({ id: rider.id, name: expect.any(String) });
+    expect(support.body.answer).not.toContain('location:');
+    const server = app.listen(0);
+    try {
+      const controller = new AbortController();
+      const res = await fetch(`http://127.0.0.1:${server.address().port}/api/orders/${orderId}/track`,
+        { headers: auth(customer.token), signal: controller.signal });
+      const { value } = await res.body.getReader().read();
+      controller.abort();
+      expect(new TextDecoder().decode(value)).toContain('"rider_location":null');
+    } finally {
+      server.closeAllConnections();
+      server.close();
+    }
   });
+});
+
+test('a rider who comes online after an offer expires or is rejected still gets the order, once', async () => {
+  const actors = (await request(app).post('/api/eval/actors')
+    .send({ riders: 3, restaurants: 1, customers: 1, near: { lat: 12, lng: 77 } })).body;
+  const [first, second, third] = actors.riders;
+  const [shop] = actors.restaurants;
+  const [buyer] = actors.customers;
+  const online = (r) => request(app).post(`/api/riders/${r.id}/location`).set(auth(r.token)).send({ lat: 12, lng: 77 });
+  const item = (await request(app).post(`/api/restaurants/${shop.id}/menu`).set(auth(shop.token)).send({ name: 'Roll', price: 90 })).body;
+  const { id } = (await request(app).post('/api/orders').set(auth(buyer.token)).set('Idempotency-Key', 'fallback')
+    .send({ restaurant_id: shop.id, items: [{ menu_item_id: item.id, quantity: 1 }], delivery: { lat: 12.01, lng: 77.01 } })).body;
+  const offers = async () => (await pool.query('SELECT id, rider_id, status FROM offers WHERE order_id = $1 ORDER BY created_at', [id])).rows;
+
+  await online(first);
+  await pool.query("UPDATE orders SET payment_status = 'PAID', status = 'READY' WHERE id = $1", [id]);
+  await retryUnassignedOrders();
+  await pool.query("UPDATE offers SET expires_at = now() - interval '1 second' WHERE order_id = $1", [id]);
+  await expirePendingOffers();
+  await online(second);
+  await Promise.all([retryUnassignedOrders(), retryUnassignedOrders()]);
+  let list = await offers();
+  expect(list.map((o) => [o.rider_id, o.status])).toEqual([[first.id, 'EXPIRED'], [second.id, 'PENDING']]);
+
+  await request(app).post(`/api/riders/${second.id}/offers/${list[1].id}/reject`).set(auth(second.token));
+  await online(third);
+  await Promise.all([retryUnassignedOrders(), retryUnassignedOrders()]);
+  list = await offers();
+  expect(list.map((o) => o.status)).toEqual(['EXPIRED', 'REJECTED', 'PENDING']);
+  expect(list[2].rider_id).toBe(third.id);
 });

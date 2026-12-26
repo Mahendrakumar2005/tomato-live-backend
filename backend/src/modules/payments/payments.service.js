@@ -18,20 +18,7 @@ function hmacSha256Hex(secret, data) {
   return crypto.createHmac('sha256', secret).update(data).digest('hex');
 }
 
-function parseCompoundSignature(headerValue) {
-  const parts = headerValue.split(',').map((p) => p.trim());
-  let timestamp;
-  let v1;
-  for (const part of parts) {
-    const idx = part.indexOf('=');
-    if (idx === -1) continue;
-    const key = part.slice(0, idx).trim();
-    const val = part.slice(idx + 1).trim();
-    if (key === 't') timestamp = val;
-    if (key === 'v1') v1 = val;
-  }
-  return { timestamp, v1 };
-}
+const SIGNATURE_RE = /^t=(\d{1,12}),v1=([a-f0-9]{64})$/i;
 
 function assertFreshTimestamp(rawTimestamp, toleranceSeconds, nowSeconds = Math.floor(Date.now() / 1000)) {
   if (!/^\d+$/.test(rawTimestamp)) {
@@ -45,15 +32,12 @@ function assertFreshTimestamp(rawTimestamp, toleranceSeconds, nowSeconds = Math.
 }
 
 /**
- * Verify HMAC-SHA256 webhook signature against the exact raw request body.
- * Supports:
- *   - `t=<unix>,v1=<hex>` (signed payload: `<t>.<rawBody>`)
- *   - `sha256=<hex>` or `<hex>` with optional `X-Webhook-Timestamp` header
+ * Verify `X-Signature: t=<unix seconds>,v1=<hex>`, where hex is
+ * HMAC-SHA256(secret, "<t>.<raw body>"). A signature without a timestamp is rejected.
  */
 function verifyWebhookSignature({
   rawBody,
   signatureHeader,
-  timestampHeader,
   secret,
   toleranceSeconds = env.PAYMENT_WEBHOOK_TOLERANCE_SECONDS,
 }) {
@@ -63,42 +47,17 @@ function verifyWebhookSignature({
   if (!Buffer.isBuffer(rawBody) || rawBody.length === 0) {
     throw new AppError(400, 'INVALID_PAYLOAD', 'Webhook body must be raw JSON bytes');
   }
-  const rawSig = (signatureHeader || '').trim();
-  if (!rawSig) {
-    throw new AppError(401, 'INVALID_SIGNATURE', 'Missing webhook signature');
+  const match = SIGNATURE_RE.exec((signatureHeader || '').trim());
+  if (!match) {
+    throw new AppError(401, 'INVALID_SIGNATURE', 'X-Signature must be t=<unix>,v1=<hmac>');
   }
-
-  if (rawSig.includes('v1=') && rawSig.includes('t=')) {
-    const { timestamp, v1 } = parseCompoundSignature(rawSig);
-    if (!timestamp || !v1) {
-      throw new AppError(401, 'INVALID_SIGNATURE', 'Malformed webhook signature header');
-    }
-    const validTs = assertFreshTimestamp(timestamp, toleranceSeconds);
-    const signedPayload = Buffer.concat([Buffer.from(`${validTs}.`, 'utf8'), rawBody]);
-    const expected = hmacSha256Hex(secret, signedPayload);
-    if (!timingSafeHexEqual(v1, expected)) {
-      throw new AppError(401, 'INVALID_SIGNATURE', 'Webhook signature verification failed');
-    }
-    return { scheme: 'timestamped_hmac_sha256', timestamp: Number(validTs) };
-  }
-
-  const normalizedSig = rawSig.startsWith('sha256=') ? rawSig.slice('sha256='.length).trim() : rawSig;
-  const rawTs = (timestampHeader || '').trim();
-  if (rawTs) {
-    const validTs = assertFreshTimestamp(rawTs, toleranceSeconds);
-    const signedPayload = Buffer.concat([Buffer.from(`${validTs}.`, 'utf8'), rawBody]);
-    const expected = hmacSha256Hex(secret, signedPayload);
-    if (!timingSafeHexEqual(normalizedSig, expected)) {
-      throw new AppError(401, 'INVALID_SIGNATURE', 'Webhook signature verification failed');
-    }
-    return { scheme: 'timestamped_hmac_sha256', timestamp: Number(validTs) };
-  }
-
-  const expected = hmacSha256Hex(secret, rawBody);
-  if (!timingSafeHexEqual(normalizedSig, expected)) {
+  const [, timestamp, v1] = match;
+  assertFreshTimestamp(timestamp, toleranceSeconds);
+  const expected = hmacSha256Hex(secret, Buffer.concat([Buffer.from(`${timestamp}.`, 'utf8'), rawBody]));
+  if (!timingSafeHexEqual(v1, expected)) {
     throw new AppError(401, 'INVALID_SIGNATURE', 'Webhook signature verification failed');
   }
-  return { scheme: 'hmac_sha256', timestamp: null };
+  return { scheme: 'timestamped_hmac_sha256', timestamp: Number(timestamp) };
 }
 
 function resolveTargetPaymentStatus(payload) {
